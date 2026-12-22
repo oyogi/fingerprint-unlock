@@ -1,0 +1,169 @@
+#!/usr/bin/python3 -Iu
+"""unlock the session with a finger while it is locked, even with the screen off"""
+
+import gettext
+
+from gi.repository import Gio, GLib
+
+FPRINT = "net.reactivated.Fprint"
+DEVICE = FPRINT + ".Device"
+LOGIN = "org.freedesktop.login1"
+LOGIN_PATH = "/org/freedesktop/login1"
+PROPERTIES = "org.freedesktop.DBus.Properties"
+NOTICES = "org.freedesktop.Notifications"
+
+# wrong fingers allowed until the next unlock
+MAX_MISSES = 5
+RETRY_SECONDS = 2
+# pressing the power button also touches the reader: going to sleep wins over unlocking
+GRACE_MS = 250
+# fprintd ships the translations
+MISMATCH = gettext.translation("fprintd", fallback=True).gettext("Failed to match fingerprint")
+
+
+class Unlocker:
+    def __init__(self):
+        self.system = Gio.bus_get_sync(Gio.BusType.SYSTEM)
+        self.desktop = Gio.bus_get_sync(Gio.BusType.SESSION)
+        self.session = self.call(LOGIN, LOGIN_PATH, LOGIN + ".Manager", "GetSession", "auto")[0]
+        self.reader = None
+        self.signal = 0
+        self.timer = 0
+        self.match = 0
+        self.notice = 0
+        self.misses = 0
+        self.asleep = False
+        self.last_error = None
+        self.subscribe(LOGIN, PROPERTIES, "PropertiesChanged", self.session, self.on_change)
+        self.subscribe(LOGIN, LOGIN + ".Manager", "PrepareForSleep", LOGIN_PATH, self.on_sleep)
+        # usb readers can leave and come back when the laptop wakes up
+        self.subscribe(FPRINT, "org.freedesktop.DBus.ObjectManager", "InterfacesAdded", "/net/reactivated/Fprint", self.on_change)
+        Gio.bus_watch_name_on_connection(self.system, FPRINT, Gio.BusNameWatcherFlags.NONE, None, self.on_fprintd_gone)
+        self.update()
+
+    def call(self, name, path, interface, method, *args):
+        body = GLib.Variant("(" + "s" * len(args) + ")", args)
+        return self.system.call_sync(name, path, interface, method, body, None, Gio.DBusCallFlags.NONE, -1, None).unpack()
+
+    def subscribe(self, name, interface, signal, path, callback):
+        return self.system.signal_subscribe(name, interface, signal, path, None, Gio.DBusSignalFlags.NONE, callback)
+
+    def session_is(self, state):
+        return self.call(LOGIN, self.session, PROPERTIES, "Get", LOGIN + ".Session", state)[0]
+
+    def update(self):
+        locked = self.session_is("LockedHint")
+        if not locked:
+            self.misses = 0
+            self.close_notice()
+        listen = locked and self.session_is("Active") and not self.asleep and self.misses < MAX_MISSES
+        if listen and not self.reader:
+            self.start()
+        elif not listen and self.reader:
+            self.stop()
+
+    def update_later(self):
+        if not self.timer:
+            self.timer = GLib.timeout_add_seconds(RETRY_SECONDS, self.on_timer)
+
+    def start(self):
+        try:
+            self.reader = self.call(FPRINT, "/net/reactivated/Fprint/Manager", FPRINT + ".Manager", "GetDefaultDevice")[0]
+            self.call(FPRINT, self.reader, DEVICE, "Claim", "")
+            # subscribed only now, so the result of another program never counts
+            self.signal = self.subscribe(FPRINT, DEVICE, "VerifyStatus", self.reader, self.on_result)
+            self.call(FPRINT, self.reader, DEVICE, "VerifyStart", "any")
+            print("waiting for a finger")
+            self.last_error = None
+        except GLib.Error as error:
+            if error.message != self.last_error:
+                print(error.message)
+            self.last_error = error.message
+            self.stop()
+            if "NoEnrolledPrints" not in error.message:
+                self.update_later()
+
+    def stop(self):
+        if not self.reader:
+            return
+        if self.signal:
+            self.system.signal_unsubscribe(self.signal)
+            self.signal = 0
+        if self.match:
+            GLib.source_remove(self.match)
+            self.match = 0
+        for method in "VerifyStop", "Release":
+            try:
+                self.call(FPRINT, self.reader, DEVICE, method)
+            except GLib.Error:
+                pass
+        self.reader = None
+
+    def show_notice(self):
+        # a new notification also turns the screen on
+        self.close_notice()
+        reply = self.notify("Notify", "(susssasa{sv}i)", MISMATCH, 0, "auth-fingerprint-symbolic", MISMATCH, "", [], {}, -1)
+        self.notice = reply[0] if reply else 0
+
+    def close_notice(self):
+        if self.notice:
+            self.notify("CloseNotification", "(u)", self.notice)
+            self.notice = 0
+
+    def notify(self, method, types, *args):
+        try:
+            return self.desktop.call_sync(NOTICES, "/org/freedesktop/Notifications", NOTICES, method,
+                                          GLib.Variant(types, args), None, Gio.DBusCallFlags.NONE, 2000, None).unpack()
+        except GLib.Error as error:
+            print(error.message)
+
+    def on_timer(self):
+        self.timer = 0
+        self.update()
+        return GLib.SOURCE_REMOVE
+
+    def on_change(self, *_):
+        self.update()
+
+    def on_sleep(self, *args):
+        self.asleep = args[-1].unpack()[0]
+        self.update()
+
+    def on_fprintd_gone(self, *_):
+        # may come late, with the reader already claimed again
+        if self.reader:
+            self.stop()
+            self.update_later()
+
+    def on_result(self, *args):
+        result, done = args[-1].unpack()
+        if not done:
+            return
+        print(result)
+        if result == "verify-match":
+            self.match = GLib.timeout_add(GRACE_MS, self.on_match)
+        elif result == "verify-no-match":
+            self.misses += 1
+            self.show_notice()
+            self.stop()
+            self.update()
+        else:
+            self.stop()
+            self.update_later()
+
+    def on_match(self):
+        self.match = 0
+        try:
+            self.call(LOGIN, self.session, LOGIN + ".Session", "Unlock")
+            # an unlock that arrives after the sleep signal would leave the session open
+            if self.call(LOGIN, LOGIN_PATH, PROPERTIES, "Get", LOGIN + ".Manager", "PreparingForSleep")[0]:
+                self.call(LOGIN, self.session, LOGIN + ".Session", "Lock")
+        except GLib.Error as error:
+            print(error.message)
+        self.stop()
+        self.update_later()
+        return GLib.SOURCE_REMOVE
+
+
+Unlocker()
+GLib.MainLoop().run()

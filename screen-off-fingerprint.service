@@ -1,0 +1,12 @@
+[Unit]
+Description=Unlock with the fingerprint reader while the screen is off
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/libexec/screen-off-fingerprint
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target
