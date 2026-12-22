@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: shellcheck -- install.sh tests/install.sh
+
+  test:
+    name: test (${{ matrix.system }})
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: Fedora
+            image: registry.fedoraproject.org/fedora:45
+            packages: dnf -y -q install dbus-daemon python3-gobject-base
+          - system: Ubuntu
+            image: ubuntu:26.04
+            packages: apt-get -qq update && apt-get -qq install dbus python3-gi
+          - system: Arch Linux
+            image: archlinux
+            packages: pacman -Syu --noconfirm dbus python-gobject
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: ${{ matrix.packages }}
+      - run: tests/unlock.py
+      - run: tests/install.sh
