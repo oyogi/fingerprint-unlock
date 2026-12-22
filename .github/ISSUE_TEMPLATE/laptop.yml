@@ -1,0 +1,29 @@
+name: Laptop report
+description: Tell whether it works on your laptop
+title: "Laptop: "
+labels: [laptop]
+body:
+  - type: input
+    attributes:
+      label: Laptop
+      description: "`cat /sys/class/dmi/id/product_name` prints the model."
+      placeholder: ThinkPad X1 Carbon Gen 13
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: Distribution and GNOME version
+      placeholder: Fedora 45, GNOME 51
+    validations:
+      required: true
+  - type: checkboxes
+    attributes:
+      label: What works?
+      options:
+        - label: Unlocking with the screen off
+        - label: Unlocking after the laptop sleeps
+        - label: Seeing a message for a wrong finger
+        - label: Pressing the power button to sleep and waking up locked, if the reader is in it
+  - type: textarea
+    attributes:
+      label: Anything else?

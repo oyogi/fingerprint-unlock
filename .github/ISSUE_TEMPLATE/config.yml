@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: GNOME does not find the reader
+    url: https://fprint.freedesktop.org/supported-devices.html
+    about: The fprint project adds support for more readers
