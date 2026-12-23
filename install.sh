@@ -23,7 +23,7 @@ fail() {
 
 # in a function, so that a download cut short runs nothing
 main() {
-    local from fingers file
+    local from fingers file state
 
     if [[ -n ${SUDO_USER:-} ]]; then
         fail "Run it without sudo: it is only for your user." \
@@ -31,7 +31,14 @@ main() {
     fi
 
     if [[ ${1:-} == remove ]]; then
-        systemctl --user --quiet disable --now $name 2>/dev/null || true
+        if ! systemctl --user --quiet disable --now $name 2>/dev/null; then
+            # a second removal has no unit. an unreachable bus proves nothing
+            state=$(systemctl --user is-active $name 2>/dev/null) || true
+            if [[ -e $unit || -L $unit || ( $state != inactive && $state != failed ) ]]; then
+                fail "Could not stop and disable the service. Check its status and try again." \
+                    "Não consegui parar e desativar o serviço. Confira o estado dele e tente de novo."
+            fi
+        fi
         rm -f "$program" "$unit"
         systemctl --user daemon-reload
         say "Removed. The screen unlocks as before." \
