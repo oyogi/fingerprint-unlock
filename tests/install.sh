@@ -16,6 +16,13 @@ mkdir bin
 cat >bin/systemctl <<'FAKE'
 #!/bin/bash
 echo "$*" >>"$HOME/systemctl.log"
+if [[ $* == *"disable --now"* && -e $HOME/refuse-stop ]]; then exit 1; fi
+if [[ $* == *"is-active"* ]]; then
+    echo "${STATE-inactive}"
+    [[ ${STATE-} == active ]] && exit 0
+    exit 3
+fi
+exit 0
 FAKE
 cat >bin/fprintd-list <<'FAKE'
 #!/bin/bash
@@ -36,6 +43,7 @@ expect() {
     echo "ok: $1"
 }
 refuses() { ! "$repo/install.sh" >output 2>&1; }
+refuses_removal() { ! "$repo/install.sh" remove >output 2>&1; }
 says() { grep -q "$1" output; }
 called() { grep -qx -- "--user $1 screen-off-fingerprint" systemctl.log; }
 installed() { [[ -x $program && $(<"$program") == "$(<"$repo/screen-off-fingerprint")" && $(<"$unit") == "$(<"$repo/screen-off-fingerprint.service")" ]]; }
@@ -54,9 +62,24 @@ expect "starts with the desktop" called "--quiet enable"
 expect "starts right away" called restart
 expect "tells what to do" says "touch the reader"
 
+touch refuse-stop
+expect "refuses removal if disable fails" refuses_removal
+expect "explains a failed stop" says "Could not stop"
+expect "keeps the files for a retry" installed
+rm refuse-stop
 "$repo/install.sh" remove >/dev/null
 expect "removes everything" clean
 expect "stops it" called "--quiet disable --now"
+touch refuse-stop
+"$repo/install.sh" remove >/dev/null
+expect "repeated removal is harmless" clean
+touch "$program"
+STATE=active expect "a running service still needs to stop" refuses_removal
+STATE='' expect "no answer from systemd is not a stop" refuses_removal
+expect "leaves the program for a retry" test -f "$program"
+"$repo/install.sh" remove >/dev/null
+expect "cleans up a leftover program once stopped" clean
+rm refuse-stop
 
 # keep in step with the readme
 FINGERS="User someone has no fingers enrolled for a reader." bash <"$repo/install.sh" >output

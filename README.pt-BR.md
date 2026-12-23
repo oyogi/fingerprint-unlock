@@ -60,6 +60,9 @@ Rode de novo o comando de instalação.
 curl -fsSL https://github.com/oyogi/screen-off-fingerprint/releases/latest/download/install.sh | bash -s remove
 ```
 
+Se o instalador não conseguir parar ou desativar o serviço, ele mantém os arquivos.
+Confira `systemctl --user status screen-off-fingerprint` e tente remover de novo.
+
 ## Bom saber
 
 - Ele é uma comodidade. Muitos leitores enxergam só uma parte pequena do dedo e podem ser
